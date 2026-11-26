@@ -10,6 +10,7 @@ import net.minecraftforge.gradle.MinecraftExtensionForProject;
 import net.minecraftforge.gradle.MinecraftMappings;
 import net.minecraftforge.gradle.SlimeLauncherOptions;
 import net.minecraftforge.gradleutils.shared.Closures;
+import org.codehaus.groovy.runtime.StringGroovyMethods;
 import org.gradle.api.InvalidUserCodeException;
 import org.gradle.api.NamedDomainObjectContainer;
 import org.gradle.api.NamedDomainObjectSet;
@@ -122,18 +123,21 @@ abstract class MinecraftDependencyImpl implements MinecraftDependencyInternal {
     @Override
     public FileCollection getPatcherModules() {
         if (this.patcherModulesConfig == null) {
-            var cfg = this.getProject().getConfigurations().detachedConfiguration();
-            cfg.setCanBeResolved(true);
-            cfg.setTransitive(false);
-            cfg.getDependencies().addAllLater(
-                this.getMavenizerInstance().getPatcherModules().map(lst -> {
-                    var ret = new ArrayList<Dependency>(lst.size());
-                    for (var gav : lst)
-                        ret.add(getProject().getDependencyFactory().create(gav));
-                    return ret;
-                })
-            );
-            this.patcherModulesConfig = cfg;
+            var cfgPrefix = getConfigurationPrefix() + "Modules";
+            var scope = this.getProject().getConfigurations().dependencyScope(cfgPrefix, cfg -> {
+                cfg.getDependencies().addAllLater(
+                    this.getMavenizerInstance().getPatcherModules().map(lst -> {
+                        var ret = new ArrayList<Dependency>(lst.size());
+                        for (var gav : lst)
+                            ret.add(getProject().getDependencyFactory().create(gav));
+                        return ret;
+                    })
+                );
+            }).get();
+            this.patcherModulesConfig = this.getProject().getConfigurations().resolvable(cfgPrefix + "Resolvable", cfg -> {
+                cfg.setTransitive(false);
+                cfg.extendsFrom(scope);
+            }).get();
         }
         return this.patcherModulesConfig;
     }
@@ -181,6 +185,10 @@ abstract class MinecraftDependencyImpl implements MinecraftDependencyInternal {
         return this.delegate;
     }
 
+    private String getConfigurationPrefix() {
+        return "_mavenizerDep" + StringGroovyMethods.capitalize(this.mavenizerName);
+    }
+
     @Override
     public ExternalModuleDependency init(Object dependencyNotation, Closure<?> closure) {
         this.runs = getObjects().domainObjectContainer(SlimeLauncherOptionsImpl.class);
@@ -200,12 +208,21 @@ abstract class MinecraftDependencyImpl implements MinecraftDependencyInternal {
         }));
 
         // Keep a standalone configuration of JUST this dependency, so we can fill in 'minecraft_classpath' for run configs.
-        this.selfConfig = this.getProject().getConfigurations().detachedConfiguration(dependency);
-        this.metadataConfig = this.getProject().getConfigurations().detachedConfiguration(getProject().getDependencyFactory().create(
+        var configurations = this.getProject().getConfigurations();
+        var cfgPrefix = getConfigurationPrefix();
+        var selfScope = configurations.dependencyScope(cfgPrefix, cfg -> cfg.getDependencies().add(dependency)).get();
+        this.selfConfig = configurations.resolvable(cfgPrefix + "Resolvable", cfg -> cfg.extendsFrom(selfScope)).get();
+
+        // We also need one for the metadata file to pass to slime launcher
+        var metaDep = getProject().getDependencyFactory().create(
             dependency.getModule().getGroup(), dependency.getModule().getName(), dependency.getVersion(), "metadata", "zip"
-        ));
-        this.metadataConfig.setTransitive(false);
-        this.metadataConfig.attributes(a -> a.attribute(Usage.USAGE_ATTRIBUTE, a.named(Usage.class, "metadata")));
+        );
+        var metadataScope = configurations.dependencyScope(cfgPrefix + "Metadata", cfg -> cfg.getDependencies().add(metaDep)).get();
+        this.metadataConfig = this.getProject().getConfigurations().resolvable(cfgPrefix + "MetadataResolvable", cfg -> {
+            cfg.extendsFrom(metadataScope);
+            cfg.setTransitive(false);
+            cfg.attributes(a -> a.attribute(Usage.USAGE_ATTRIBUTE, a.named(Usage.class, "metadata")));
+        }).get();
 
         this.asString.set(dependency.toString());
         this.asPath.set(Util.pathify(dependency));
