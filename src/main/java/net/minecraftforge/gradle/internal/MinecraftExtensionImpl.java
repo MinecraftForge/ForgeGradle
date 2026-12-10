@@ -445,7 +445,10 @@ abstract class MinecraftExtensionImpl implements MinecraftExtensionInternal {
                             "--output-json", outputJson.getAbsolutePath()
                         ));
 
-                        if (getProject().getGradle().getStartParameter().isRefreshDependencies())
+                        var startParam = getProject().getGradle().getStartParameter();
+                        if (startParam.isOffline())
+                            ret.add("--offline");
+                        if (startParam.isRefreshDependencies())
                             ret.add("--ignore-cache");
 
                         // If we are finding the access transformer from sourcesets, just find from any source set
